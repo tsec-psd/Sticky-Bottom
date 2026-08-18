@@ -4,24 +4,25 @@
  * 為什麼一定要縮放 Konva 的 Stage，而不是對容器下 CSS transform：
  * CSS transform 放大的是「已經畫好的那張 1200x150 點陣圖」，越放大越糊——那正好抵銷掉
  * 這次要修的銳利度問題。縮放 Stage 則會讓文字（向量）與圖片以放大後的尺寸重新繪製，
- * 放大之後反而更清楚，而且 Konva 會自己換算命中判定，現有的「拖曳微調某一格」不會壞掉。
+ * 放大之後反而更清楚。
  *
- * 唯一的例外是套了濾鏡的節點：它畫的是 cache() 產生的點陣圖，放大時一樣會糊。
- * 所以縮放停下來之後要用新的倍率重做快取，見 CanvasRenderer.recacheFilters()。
+ * 唯一的例外是點陣 icon：它的來源圖已經先被降取樣到目前倍率該有的像素數，
+ * 放大時就不夠用了（套濾鏡的節點還多一層 cache() 點陣圖）。
+ * 所以縮放停下來之後要整層重畫一次，用新倍率重新降取樣——見 onSettled。
  */
 (function () {
   var MIN_SCALE = 0.25;
   var MAX_SCALE = 8;
   var WHEEL_STEP = 1.12; // 每一格滾輪的縮放倍數
   var FIT_PADDING = 32; // 「符合視窗」時畫布四周留的空隙（畫面像素）
-  var RECACHE_DELAY = 140; // 縮放停止多久之後重做濾鏡快取
+  var RESETTLE_DELAY = 140; // 縮放停止多久之後用新倍率重畫
 
   function clamp(v, min, max) {
     return v < min ? min : v > max ? max : v;
   }
 
-  function attach(stage, container, onChange) {
-    var recacheTimer = null;
+  function attach(stage, container, onChange, onSettled) {
+    var settleTimer = null;
     // 使用者一旦自己縮放或平移過，檢視區尺寸改變就不能再自動重新符合視窗——
     // 那會把他正在看的細節位置洗掉
     var userAdjusted = false;
@@ -31,15 +32,16 @@
     }
 
     /*
-     * 重做濾鏡快取很貴（要重新光柵化 + 重跑濾鏡），滾輪每一格都做會卡。
+     * 用新倍率重畫很貴（要重新降取樣、重新光柵化、重跑濾鏡），滾輪每一格都做會卡。
      * 改成停手之後才做：縮放過程中畫面稍微軟，放開就變銳利。
      */
-    function scheduleRecache() {
-      if (recacheTimer) clearTimeout(recacheTimer);
-      recacheTimer = setTimeout(function () {
-        recacheTimer = null;
-        window.CanvasRenderer.recacheFilters(stage);
-      }, RECACHE_DELAY);
+    function scheduleResettle() {
+      if (!onSettled) return;
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = setTimeout(function () {
+        settleTimer = null;
+        onSettled();
+      }, RESETTLE_DELAY);
     }
 
     // 以某個畫面座標為錨點縮放：該點底下的畫布內容在縮放後仍停在同一個位置
@@ -59,7 +61,7 @@
       });
       stage.batchDraw();
       userAdjusted = true;
-      scheduleRecache();
+      scheduleResettle();
       notify();
     }
 
@@ -93,7 +95,7 @@
         y: (stage.height() - L.canvasHeight * scale) / 2,
       });
       stage.batchDraw();
-      scheduleRecache();
+      scheduleResettle();
       notify();
     }
 
@@ -106,7 +108,7 @@
       });
       stage.batchDraw();
       userAdjusted = true;
-      scheduleRecache();
+      scheduleResettle();
       notify();
     }
 
@@ -158,9 +160,8 @@
 
     /*
      * 平移：直接把 stage 設成可拖曳。
-     * Konva 的拖曳會挑「事件目標往上找到的第一個 draggable 節點」，每一格的 group 本身
-     * 是 draggable，所以按在 icon/文字上仍然是移動那一格，按在空白處才是平移畫布——
-     * 兩個手勢自然分開，不需要額外的模式切換。
+     * 每一格的 group 已經不可拖曳（見 canvas.js 的 drawSlot），所以畫布上任何位置的
+     * 拖曳都是平移視角，按在 icon 或文字上也一樣——不會再誤把某一格挪走。
      */
     stage.draggable(true);
     container.style.cursor = "grab";

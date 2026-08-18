@@ -18,40 +18,28 @@
   var PREVIEW_OPACITY = 0.3;
 
   /*
-   * 濾鏡快取的解析度倍率。
+   * 「輸出倍率」：一個場景單位最後會落在幾個實際輸出像素上。
    *
-   * Konva 要套濾鏡就必須先 node.cache() 把節點光柵化，濾鏡是跑在那張快取點陣圖上的。
-   * 原本呼叫 cache() 沒帶參數，快取就等於 devicePixelRatio；在 100% 縮放的螢幕（DPR 1）
-   * 上那是 1:1，但 icon 的擺放座標是 centerX - w/2 這種小數，快取邊界落在半個像素上，
-   * 畫回畫布時被重新取樣——實測邊緣陡度掉 12%，而且只有走濾鏡的上傳圖與 LOGO 會掉，
-   * 內建 currentColor 的 icon 走字串換色不經過快取，所以完全不受影響。
-   * 這正是「只有上傳的看起來糊」的成因。
+   * icon 的來源圖會先被降取樣到 box 尺寸 x 這個倍率（見 IconImageCache.getScaled），
+   * 套濾鏡時的 node.cache({pixelRatio}) 也用同一個值。三者對齊之後，
+   * 從來源圖到最終像素只有「我們自己那一次高品質降取樣」，Konva 一路都是 1:1。
    *
-   * 超取樣 3 倍量測回到與無濾鏡路徑打平（-1%~0%）。倍率還要再乘上目前的畫面縮放，
-   * 否則放大檢視時看到的是被放大的快取點陣圖，等於白做。
+   * 匯出走的是 stage.toDataURL({pixelRatio: 1})，1200x150 就是最終像素，所以固定 1。
+   * 之前這裡是 max(1, zoom) * dpr * 3（超取樣 3 倍再讓瀏覽器縮回去），
+   * 對匯出反而有害：cache 3 倍再被 drawImage 一步縮回 1 倍，多吃一次低品質重新取樣。
+   *
+   * 預覽的倍率量化成 2 的次方，否則滾輪每動一格都會產生一份新尺寸的降取樣點陣圖。
+   * 量化後一定 >= 實際顯示倍率，Konva 只會小幅縮小（<= 2 倍），雙線性夠用。
    */
-  var CACHE_SUPERSAMPLE = 3;
-  var CACHE_RATIO_MAX = 12;
+  var RATIO_MAX = 8;
   var FILTERED_NAME = "filtered-icon";
 
-  function filterCacheRatio(layer) {
-    var stage = layer.getStage ? layer.getStage() : null;
-    // 匯出用的離屏 stage 沒有縮放，這裡自然拿到 1
-    var zoom = stage ? Math.abs(stage.scaleX() || 1) : 1;
+  function outputRatio(layer, isPreview) {
     var dpr = window.devicePixelRatio || 1;
-    return Math.min(CACHE_RATIO_MAX, Math.max(1, zoom) * dpr * CACHE_SUPERSAMPLE);
-  }
-
-  /*
-   * 縮放後把已經存在的濾鏡快取用新倍率重做一次。
-   * 不整層重繪是刻意的——重繪會重新觸發所有 icon 的非同步載入，滾輪縮放時會閃爍。
-   */
-  function recacheFilters(layer) {
-    var ratio = filterCacheRatio(layer);
-    layer.find("." + FILTERED_NAME).forEach(function (node) {
-      node.cache({ pixelRatio: ratio });
-    });
-    layer.batchDraw();
+    if (!isPreview) return 1;
+    var stage = layer.getStage ? layer.getStage() : null;
+    var zoom = Math.max(1, stage ? Math.abs(stage.scaleX() || 1) : 1);
+    return Math.min(RATIO_MAX, Math.pow(2, Math.ceil(Math.log(zoom) / Math.LN2)) * dpr);
   }
 
   function findLibraryIcon(library, iconId) {
@@ -144,19 +132,87 @@
 
   /*
    * 等比例縮放塞進 107x58 的框內（contain，不拉伸變形），再於框內置中。
+   *
+   * 尺寸與座標一律取整數：置中算出來的是 centerX - w/2 這種小數，落在半個像素上
+   * 就一定會被重新取樣一次（不管有沒有濾鏡）。匯出的輸出倍率是 1，所以取整之後
+   * 場景座標就等於 PNG 的像素座標，整條路徑變成像素對齊。
+   * 取整會讓長寬比最多變 0.5px（107 上是 0.5%），肉眼看不出來，換到像素對齊很划算。
    */
   function fitIntoBox(naturalWidth, naturalHeight, slotLayout) {
     var natW = naturalWidth || 1;
     var natH = naturalHeight || 1;
     var scale = Math.min(slotLayout.iconBoxWidth / natW, slotLayout.iconBoxHeight / natH);
-    var w = natW * scale;
-    var h = natH * scale;
+    var w = Math.max(1, Math.round(natW * scale));
+    var h = Math.max(1, Math.round(natH * scale));
     return {
-      x: slotLayout.centerX - w / 2,
-      y: slotLayout.iconY + (slotLayout.iconBoxHeight - h) / 2,
+      x: Math.round(slotLayout.centerX - w / 2),
+      y: Math.round(slotLayout.iconY + (slotLayout.iconBoxHeight - h) / 2),
       width: w,
       height: h,
     };
+  }
+
+  /*
+   * 用文字代替 icon（9.9 / 10.10 這類檔期數字），畫在 icon 框的位置。
+   *
+   * 刻意做成即時的 Konva 文字，而不是先噴成 PNG 再當素材用：
+   *  - 文字節點用 fill 上色，不需要 cache()、不需要濾鏡，是整個渲染器裡最銳利的一條路徑。
+   *    噴成點陣圖就得走 cache + 單色覆蓋，白白吃掉一次重新取樣，而文字全是細筆畫最吃虧。
+   *  - 9.9 → 10.10 → 11.11 是同一張圖一年做好幾次，改字比重做一張圖便宜太多。
+   *  - 存檔只存幾個字，不是一段 base64。
+   *
+   * 字級固定（LAYOUT.dateFontSize），只有寬度或高度真的塞不下才等比縮小——
+   * 理由見 templates.js 的註解。
+   */
+  /*
+   * 文字的補銳化。
+   *
+   * canvas 的 fillText 是「無 hinting 的灰階 AA」：字形輪廓覆蓋到多少就給多少灰。
+   * Photoshop 的文字消除鋸齒（銳利／明晰）會把筆畫吸附到像素格線上，
+   * 所以同樣 22px 的中文，PS 出來的橫筆是乾淨的 1px，canvas 是跨兩列的 1.4px 灰帶。
+   * 這是兩個光柵化器的差異，canvas 沒有任何 API 可以要求 hinting。
+   *
+   * 唯一能補的就是銳化：把半覆蓋的像素往「全墨」或「全底」推，
+   * 效果接近 PS 的銳利 AA。文字的形狀完全存在 alpha 通道裡，
+   * 而 createSharpenFilter 本來就會銳化 alpha（見 colorTheme.js），所以直接套得上。
+   *
+   * 走和 icon 同一條 cache + filter 的路，預覽與匯出自動一致，縮放也自動跟著 outputRatio。
+   */
+  function applyTextSharpen(node, layer, isPreview, sharpen) {
+    if (!sharpen) return;
+    var ratio = outputRatio(layer, isPreview);
+    node.name(FILTERED_NAME);
+    node.cache({ pixelRatio: ratio });
+    node.filters([ColorTheme.createSharpenFilter(null, ratio)]);
+  }
+
+  function drawTextIcon(group, slotLayout, text, color, layer, isPreview, sharpen) {
+    var L = window.LAYOUT;
+
+    // 字級用和面板同一支 LayoutEngine.measureDateText()，兩邊算出來一定一致：
+    // 面板靠它決定要不要亮紅框警告，畫布靠它決定畫多大，不能各算各的
+    var fit = LayoutEngine.measureDateText(text);
+
+    var node = new Konva.Text({
+      text: text,
+      fontSize: fit.fontSize,
+      fontStyle: L.dateFontWeight,
+      fontFamily: L.fontFamily,
+      fill: color,
+    });
+
+    /*
+     * 和 drawSlot 的說明文字一樣，不設 width 手動置中——設了會換行或靜默截字。
+     *
+     * 座標取整：字寬是量出來的小數（"10.10" 量到 104.44），置中後 x 會落在半個像素上，
+     * 字形就被畫在像素之間、邊緣多一層灰。實測 "10.10" 的中間調像素比例
+     * 0.272 → 0.255（-6.3%）。中文字寬是 22 的整數倍所以本來就對齊，
+     * 這一段只對數字與英文有差，但代價是零。
+     */
+    node.x(Math.round(slotLayout.centerX - node.width() / 2));
+    node.y(Math.round(slotLayout.iconY + (slotLayout.iconBoxHeight - node.height()) / 2));
+    group.add(node);
+    applyTextSharpen(node, layer, isPreview, sharpen);
   }
 
   function drawLibraryIcon(group, slotLayout, libraryIcon, color, isActive, layer, generation, isPreview, sharpen) {
@@ -176,8 +232,17 @@
       }
 
       var box = fitIntoBox(img.naturalWidth || img.width, img.naturalHeight || img.height, slotLayout);
+
+      /*
+       * 關鍵一步：先自己把來源圖降到最終要用的像素數，再交給 Konva。
+       * 交大圖給 Konva 的話，那次 5~6 倍的縮小是瀏覽器用 2x2 雙線性一步做完的，
+       * 會混疊（見 IconImageCache 的說明）。這裡換成漸進減半，之後 Konva 一路 1:1。
+       */
+      var ratio = outputRatio(layer, isPreview);
+      var source = IconImageCache.getScaled(dataUri, img, box.width * ratio, box.height * ratio);
+
       var node = new Konva.Image({
-        image: img,
+        image: source,
         x: box.x,
         y: box.y,
         width: box.width,
@@ -201,12 +266,12 @@
         filters.push(ColorTheme.createSolidTintFilter(color));
       }
 
-      var ratio = filterCacheRatio(layer);
       // 銳化一定要排在最後：單色覆蓋會把 RGB 抹平，先銳化等於白銳化
       if (sharpen) filters.push(ColorTheme.createSharpenFilter(null, ratio));
 
       if (filters.length) {
-        node.name(FILTERED_NAME); // 縮放後 recacheFilters() 靠這個名字找回來重做快取
+        // 快取倍率和降取樣後的來源圖同一個倍率，所以 cache 這一步是 1:1，不再多一次取樣
+        node.name(FILTERED_NAME);
         node.cache({ pixelRatio: ratio });
         node.filters(filters);
       }
@@ -215,32 +280,28 @@
     });
   }
 
-  // opts = { isPreview, sharpen, onDragEnd, generation }：整次繪製共用的旗標，
-  // 不再一顆一顆往下傳參數（原本已經到 10 個位置參數，加一個就沒人記得住順序）
+  /*
+   * opts = { isPreview, sharpen, generation }：整次繪製共用的旗標，
+   * 不再一顆一顆往下傳參數（原本已經到 10 個位置參數，加一個就沒人記得住順序）。
+   *
+   * 每一格的位置完全由模板決定，group 刻意不可拖曳：
+   * 手動微調實務上幾乎沒人用，但因為 group 蓋在 icon 與文字上，
+   * 只要在畫布上按著滑鼠移動就會把那一格挪走，而且挪掉之後畫面上看不出來已經偏了。
+   * 拿掉之後畫布上的拖曳一律是平移視角（見 viewport.js），不會再動到成品。
+   */
   function drawSlot(layer, slotState, slotLayout, isActive, accentColor, library, index, opts) {
     var isPreview = opts.isPreview;
-    var onDragEnd = opts.onDragEnd;
     var generation = opts.generation;
     var L = window.LAYOUT;
-    var offset = slotState.offset || { x: 0, y: 0 };
-    var group = new Konva.Group({
-      x: offset.x,
-      y: offset.y,
-      name: "slot-group",
-      draggable: !!onDragEnd,
-    });
-
-    if (onDragEnd) {
-      group.on("dragend", function () {
-        var pos = group.position();
-        onDragEnd(index, { x: pos.x, y: pos.y });
-      });
-    }
+    var group = new Konva.Group({ name: "slot-group" });
 
     var libraryIcon = slotState.iconId ? findLibraryIcon(library, slotState.iconId) : null;
     var color = ColorTheme.resolveSlotColor(slotState, accentColor, isActive);
 
-    if (libraryIcon) {
+    // 文字優先：reducer 已經保證 iconText 與 iconId 互斥，這裡的順序只是防禦
+    if (slotState.iconText) {
+      drawTextIcon(group, slotLayout, slotState.iconText, color, layer, isPreview, opts.sharpen);
+    } else if (libraryIcon) {
       drawLibraryIcon(group, slotLayout, libraryIcon, color, isActive, layer, generation, isPreview, opts.sharpen);
     } else {
       drawPlaceholderIcon(group, slotLayout, isActive, color, isPreview);
@@ -272,17 +333,19 @@
       fill: color,
       opacity: hasText ? 1 : PREVIEW_OPACITY,
     });
-    textNode.x(slotLayout.centerX - textNode.width() / 2);
+    // 取整理由同 drawTextIcon：純中文本來就落在整數上，混英數的文案才有差
+    textNode.x(Math.round(slotLayout.centerX - textNode.width() / 2));
     group.add(textNode);
+    // 空白時畫的是預覽假字，銳化它沒有意義（也不會進匯出）
+    if (hasText) applyTextSharpen(textNode, layer, isPreview, opts.sharpen);
 
     return group;
   }
 
-  function render(layer, state, onSlotDragEnd, isPreview) {
+  function render(layer, state, isPreview) {
     renderGeneration++;
     var opts = {
       generation: renderGeneration,
-      onDragEnd: onSlotDragEnd,
       isPreview: isPreview,
       // 銳化是全域渲染偏好，預覽與匯出走同一個值，所見即所得
       sharpen: !!state.sharpen,
@@ -311,11 +374,6 @@
      */
     renderToLayer: render,
 
-    // 縮放之後用新倍率重做濾鏡快取（給 Viewport 呼叫）
-    recacheFilters: function (stage) {
-      stage.getLayers().forEach(recacheFilters);
-    },
-
     mount: function (containerId, store, Actions, onScaleChange) {
       var container = document.getElementById(containerId);
       /*
@@ -331,16 +389,19 @@
       var layer = new Konva.Layer();
       stage.add(layer);
 
-      var viewport = window.Viewport.attach(stage, container, onScaleChange);
-
-      function onSlotDragEnd(index, offset) {
-        store.dispatch(Actions.setSlotOffset(index, offset));
-      }
-
       // 畫面上畫的永遠是「目前分頁」那一條；render() 本身不知道分頁的存在
       function draw(state) {
-        render(layer, window.Selectors.viewState(state), onSlotDragEnd, true);
+        render(layer, window.Selectors.viewState(state), true);
       }
+
+      /*
+       * 縮放停手之後整層重畫一次，讓 icon 用新倍率重新降取樣（原本只重做濾鏡快取，
+       * 但現在來源圖本身就是依倍率縮好的，只重做快取會把小圖放大 → 反而變糊）。
+       * 重畫在這裡是安全的：圖片都已經在 IconImageCache 裡，callback 是同步呼叫，不會閃。
+       */
+      var viewport = window.Viewport.attach(stage, container, onScaleChange, function () {
+        draw(store.getState());
+      });
 
       // 畫面上的 stage 才是預覽模式（會畫假字）
       store.subscribe(draw);

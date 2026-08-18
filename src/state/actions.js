@@ -3,8 +3,8 @@
     SET_SLOT_COUNT: "SET_SLOT_COUNT",
     SET_SLOT_TEXT: "SET_SLOT_TEXT",
     SET_SLOT_ICON: "SET_SLOT_ICON",
+    SET_SLOT_ICON_TEXT: "SET_SLOT_ICON_TEXT",
     SET_ACTIVE_SLOT: "SET_ACTIVE_SLOT",
-    SET_SLOT_OFFSET: "SET_SLOT_OFFSET",
     SET_LIBRARY: "SET_LIBRARY",
     ADD_LIBRARY_ICON: "ADD_LIBRARY_ICON",
     SET_ACCENT_COLOR: "SET_ACCENT_COLOR",
@@ -29,11 +29,12 @@
     setSlotIcon: function (index, iconId) {
       return { type: TYPES.SET_SLOT_ICON, index: index, iconId: iconId };
     },
+    // 用文字（9.9、10.10 這類檔期數字）代替 icon，與 setSlotIcon 互斥
+    setSlotIconText: function (index, text) {
+      return { type: TYPES.SET_SLOT_ICON_TEXT, index: index, text: text };
+    },
     setActiveSlot: function (index) {
       return { type: TYPES.SET_ACTIVE_SLOT, index: index };
-    },
-    setSlotOffset: function (index, offset) {
-      return { type: TYPES.SET_SLOT_OFFSET, index: index, offset: offset };
     },
     setLibrary: function (icons) {
       return { type: TYPES.SET_LIBRARY, icons: icons };

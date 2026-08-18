@@ -50,8 +50,12 @@
       var TYPES = window.Actions.types;
       var now = Date.now();
 
+      // 兩種都是「連續打字」，同一格短時間內的連打合併成一步 undo
+      var isTyping =
+        action.type === TYPES.SET_SLOT_TEXT || action.type === TYPES.SET_SLOT_ICON_TEXT;
+
       var coalesce =
-        action.type === TYPES.SET_SLOT_TEXT &&
+        isTyping &&
         lastRecord &&
         lastRecord.type === action.type &&
         lastRecord.index === action.index &&

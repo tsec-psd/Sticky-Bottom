@@ -341,6 +341,19 @@ input[type="file"]::file-selector-button:hover {
 .icon-row { display: flex; align-items: center; gap: 5px; }
 .upload-btn { flex: 0 0 auto; white-space: nowrap; }
 
+/*
+ * 檔期文字輸入框（9.9 / 10.10）。
+ * 用實際輸出的字體與字重顯示，所見即所得——這一格畫出來就是 Bold。
+ */
+.date-input {
+  flex: 1;
+  min-width: 0;
+  font-family: ShopeeNotoSansContent, "Microsoft JhengHei", sans-serif;
+  font-weight: 700;
+  font-size: calc(15px * var(--ui-scale));
+  letter-spacing: .5px;
+}
+
 /* ── 圖像化素材選單 ── */
 
 /*
@@ -553,14 +566,6 @@ input[type="text"].over-limit:focus {
 }
 
 .over-warning[hidden] { display: none; }
-
-/* 只有拖曳過的欄位才會出現這一排 */
-.offset-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
 
 .field-label { font-size: 11px; color: var(--text2); }
 

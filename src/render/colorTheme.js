@@ -80,8 +80,8 @@
     };
   }
 
-  var LOGO_GRAY_SPREAD = 0.4;
-  var LOGO_WHITE_TOLERANCE = 16; // 離純白多近算「背景白」（0 = 只有純白）
+  // 量測「LOGO 主體」時，半透明的抗鋸齒邊緣不能算數，見 createLogoGrayFilter
+  var SOLID_ALPHA = 250;
 
   // 離純白多遠：純白 = 0。用 min 通道而不是亮度，只要任一通道明顯低於 255 就不算白。
   function whiteDistance(r, g, b) {
@@ -90,82 +90,70 @@
     return 255 - m;
   }
 
-  function luminance(r, g, b) {
-    return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  }
-
   /*
    * 廠商 LOGO 未選取時的置灰處理。
    *
-   * 【錨點在最深處，不是中間】
-   * 之前是「以 #848484 為中間調」，所以只要 LOGO 有明暗差異，最深的地方必然比 #848484
-   * 更深（實測 #4f4f4f），黑色 LOGO 看起來就比旁邊的灰 icon 重。
-   * 改成把最深的像素錨在精確的 #848484，其餘明暗一律往「亮」的方向展開
-   *（預設 +40% → 最亮 #b9b9b9）。這樣整顆 LOGO 永遠不會有比規範灰更深的像素。
+   * 【做法：用「離白多遠」當覆蓋率，在白與 #848484 之間內插】
    *
-   * 【白色不參與，也不著色】
-   * 沒去背的 LOGO 帶著一整片白底。白色若一起計入量測，會把亮度範圍撐到滿，
-   * LOGO 真正的內容被壓縮在一小段裡——這才是黑色 LOGO 顯得又深又平的主因。
-   * 所以夠白的像素：(1) 不列入 min/max 量測，(2) 直接維持純白不著色。
-   * 公版底本來就是白的，維持白等同隱形，效果跟去背過一樣。
+   *     cov  = 這個像素離純白的距離 / 最深的實心像素離純白的距離   （0 = 白，1 = 最深）
+   *     結果 = 白 + (#848484 - 白) × cov
    *
-   * 例外：整顆 LOGO 都是白的（沒有任何非白內容）就不能跳過白色，
-   * 否則整張圖會消失。這種情況退回「全部像素都算內容」。
+   * 由此直接得到三件事，不需要任何額外的門檻或參數：
+   *  - 最深的地方精確落在 #848484，**不會有比規範灰更深的像素**。
+   *  - 白底 cov = 0，自動維持純白（等同去背），不需要「多白才算白」的門檻。
+   *  - 抗鋸齒的過渡像素 cov 介於中間，**平滑地淡回白色**。
+   *
+   * 【為什麼改掉原本的「亮度區間映射」】
+   * 原本是把內容的亮度區間 [minL, maxL] 壓進 [base, base×1.4]，
+   * 並用 whiteDistance <= 16 當硬門檻決定「這是白底」。兩個實測到的後果：
+   *
+   *  1. **邊緣一圈灰。** 離白 17~123 之間的像素（就是每個筆畫外圈的抗鋸齒）
+   *     全部被壓進 [132, 185]，再上去直接跳到 255。實測灰階分布在 192 與 256
+   *     之間整段是空的——本該平滑淡出的外框，變成一圈約 #b9b9b9 的實色鑲邊。
+   *     這就是「灰階的部分有一圈糊的」。
+   *  2. **主體漂色。** 去背 LOGO 的半透明邊緣，getImageData 取回的是
+   *     未預乘的 RGB，低 alpha 時數值本來就有雜訊。那些雜訊參與了 min/max 量測，
+   *     於是主體不再錨在 #848484——實測一顆單色 #4a4a4a 的 LOGO 跑出 #acacac。
+   *
+   * 所以量測只採「實心」像素（alpha >= 250 且非白），套用時才涵蓋全部像素。
+   *
+   * 【例外】整顆都是白的 LOGO（白字去背）沒有「離白的距離」可用，
+   * 全部 cov 會是 0、整張消失。這種情況退回把所有不透明像素都當 cov = 1。
    */
-  function createLogoGrayFilter(baseHex, spread) {
+  function createLogoGrayFilter(baseHex) {
     var base = hexToRgb(baseHex || GRAY);
-    var amount = typeof spread === "number" ? spread : LOGO_GRAY_SPREAD;
 
     return function logoGrayFilter(imageData) {
       var d = imageData.data;
-      var i, lum;
-      var minL = 1;
-      var maxL = 0;
-      var contentCount = 0;
+      var i, wd;
+      var maxWD = 0;
 
-      // 第一遍：只量「不透明且非白」的像素，找出 LOGO 內容實際用到的亮度範圍
+      // 第一遍：只量實心且非白的像素，找出「最深」有多深
       for (i = 0; i < d.length; i += 4) {
-        if (d[i + 3] < 8) continue;
-        if (whiteDistance(d[i], d[i + 1], d[i + 2]) <= LOGO_WHITE_TOLERANCE) continue;
-        lum = luminance(d[i], d[i + 1], d[i + 2]);
-        if (lum < minL) minL = lum;
-        if (lum > maxL) maxL = lum;
-        contentCount++;
+        if (d[i + 3] < SOLID_ALPHA) continue;
+        wd = whiteDistance(d[i], d[i + 1], d[i + 2]);
+        if (wd > maxWD) maxWD = wd;
       }
 
-      // 全白 LOGO：沒有非白內容可量，退回把白色也當內容，否則整張會被抹成白的
-      var skipWhite = contentCount > 0;
-      if (!skipWhite) {
-        minL = 1;
-        maxL = 0;
+      // 沒有實心像素（整顆都是半透明）就放寬到所有可見像素再量一次
+      if (maxWD === 0) {
         for (i = 0; i < d.length; i += 4) {
           if (d[i + 3] < 8) continue;
-          lum = luminance(d[i], d[i + 1], d[i + 2]);
-          if (lum < minL) minL = lum;
-          if (lum > maxL) maxL = lum;
+          wd = whiteDistance(d[i], d[i + 1], d[i + 2]);
+          if (wd > maxWD) maxWD = wd;
         }
       }
 
-      var range = maxL - minL;
+      // 全白 LOGO：離白的距離一律是 0，改成整顆都塗成 base，否則整張會消失
+      var allWhite = maxWD === 0;
 
-      // 第二遍：最深 → 精確的 base，往亮的方向展開到 base * (1 + amount)
       for (i = 0; i < d.length; i += 4) {
         if (d[i + 3] < 8) continue;
-
-        if (skipWhite && whiteDistance(d[i], d[i + 1], d[i + 2]) <= LOGO_WHITE_TOLERANCE) {
-          d[i] = 255;
-          d[i + 1] = 255;
-          d[i + 2] = 255;
-          continue;
-        }
-
-        lum = luminance(d[i], d[i + 1], d[i + 2]);
-        // 單色 LOGO（整張亮度一樣）沒有範圍可攤開，t = 0 → 精確落在 #848484
-        var t = range > 0.004 ? (lum - minL) / range : 0;
-        var f = 1 + t * amount;
-        d[i] = Math.max(0, Math.min(255, Math.round(base.r * f)));
-        d[i + 1] = Math.max(0, Math.min(255, Math.round(base.g * f)));
-        d[i + 2] = Math.max(0, Math.min(255, Math.round(base.b * f)));
+        var cov = allWhite ? 1 : whiteDistance(d[i], d[i + 1], d[i + 2]) / maxWD;
+        if (cov > 1) cov = 1; // 比量測到的最深還深（半透明邊緣的雜訊）就夾住
+        d[i] = Math.round(255 + (base.r - 255) * cov);
+        d[i + 1] = Math.round(255 + (base.g - 255) * cov);
+        d[i + 2] = Math.round(255 + (base.b - 255) * cov);
       }
     };
   }
@@ -175,9 +163,11 @@
    *
    * 兩個實作上的關鍵，寫錯任何一個都會讓這個濾鏡完全無效：
    *
-   * 1. 半徑必須跟著快取倍率放大。濾鏡是在超取樣的快取上跑的（見 canvas.js 的
-   *    filterCacheRatio），在 3 倍快取上用半徑 1，等於在輸出解析度上用半徑 1/3，
+   * 1. 半徑必須跟著快取倍率放大。濾鏡跑在 cache() 產生的點陣圖上（倍率見 canvas.js 的
+   *    outputRatio），在 3 倍快取上用半徑 1，等於在輸出解析度上用半徑 1/3，
    *    縮回 1200x150 時整個被平均掉——量起來會像什麼都沒做。
+   *    （匯出的倍率現在固定 1，半徑就是 1，剛好等於在輸出解析度上銳化；
+   *      預覽放大時倍率變大，半徑跟著變大。）
    * 2. alpha 也要銳化。單色覆蓋過的 icon 每個不透明像素 RGB 完全相同，
    *    形狀全部存在 alpha 通道；只銳化 RGB 對它一點作用都沒有。
    *
@@ -251,8 +241,6 @@
   window.ColorTheme = {
     ACCENT_COLORS: ACCENT_COLORS,
     GRAY: GRAY,
-    LOGO_GRAY_SPREAD: LOGO_GRAY_SPREAD,
-    LOGO_WHITE_TOLERANCE: LOGO_WHITE_TOLERANCE,
     SHARPEN_AMOUNT: SHARPEN_AMOUNT,
     createLogoGrayFilter: createLogoGrayFilter,
     createSolidTintFilter: createSolidTintFilter,

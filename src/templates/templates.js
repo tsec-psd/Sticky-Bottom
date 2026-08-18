@@ -27,6 +27,19 @@ window.LAYOUT = {
   maxTextWidth: 200,
 
   fontSize: 22,
+
+  /*
+   * 用文字代替 icon 時（9.9 / 10.10 這類檔期數字）的排版。
+   *
+   * 固定字級而不是自動填滿整個框：自動填滿的話「9.9」（3 字）會受寬度限制放到約 50px、
+   * 「10.10」（5 字）只能到約 34px，同一個 107x58 的框裡兩張圖大小差一半，並排看很明顯。
+   * 固定 40px 讓常見檔期數字（9.9 / 10.10 / 11.11 / 12.12）看起來一致，
+   * 只有真的塞不下才等比縮小，最小不低於 dateFontMin。
+   */
+  dateFontSize: 40,
+  dateFontMin: 16,
+  dateFontWeight: "700", // Bold，依規範屬於副標
+
   // Konva 會把 fontStyle 直接放進 canvas 的 font 字串，所以這裡放數字字重（medium = 500）。
   fontWeight: "500",
   // 專案指定字體，由 render/fontLoader.js 以 FontFace API 預載後才會開始繪製。
@@ -80,5 +93,40 @@ window.TEMPLATES = {
     };
   }
 
-  window.LayoutEngine = { getSlotLayout: getSlotLayout, whiteTop: whiteTop };
+  /*
+   * 檔期文字（9.9 / 10.10）在 icon 框裡的最終字級。
+   *
+   * 固定 dateFontSize，塞不下才等比縮小，但**不會低於 dateFontMin**——
+   * 縮到看不清楚的字不是可用的成品。所以縮到下限仍然塞不下時，字會溢出框外，
+   * 這時 fits 會回 false，UI 要負責警告（同「文字超過 5 字」那套紅框語彙）。
+   */
+  var measureCtx = null;
+
+  function measureDateText(text) {
+    if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+
+    function widthAt(size) {
+      measureCtx.font = L.dateFontWeight + " " + size + "px " + L.fontFamily;
+      return measureCtx.measureText(text || "").width;
+    }
+
+    var base = widthAt(L.dateFontSize);
+    var scale = Math.min(
+      L.iconBoxWidth / Math.max(1, base),
+      L.iconBoxHeight / Math.max(1, L.dateFontSize),
+      1
+    );
+    var size = scale < 1
+      ? Math.max(L.dateFontMin, Math.floor(L.dateFontSize * scale))
+      : L.dateFontSize;
+
+    var width = widthAt(size);
+    return { fontSize: size, width: width, fits: width <= L.iconBoxWidth && size <= L.iconBoxHeight };
+  }
+
+  window.LayoutEngine = {
+    getSlotLayout: getSlotLayout,
+    whiteTop: whiteTop,
+    measureDateText: measureDateText,
+  };
 })();

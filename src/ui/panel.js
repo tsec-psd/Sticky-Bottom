@@ -34,6 +34,24 @@
     return "counter";
   }
 
+  /*
+   * 檔期文字輸入框的紅框與提示。
+   *
+   * 字級縮到 LAYOUT.dateFontMin 就不再縮——再小就看不清楚——所以超長的字會真的溢出
+   * 107px 的框。這是刻意的訊號（和「文字超過 5 字」同一套語彙），但一定要講出來。
+   *
+   * 抽成模組層級的函式而不是包在 buildSlotCard 裡：除了打字之外，undo/redo、
+   * 載入存檔也會改到 iconText，那些路徑同樣要能同步這個狀態。
+   */
+  function applyDateFit(input, value) {
+    if (!input) return;
+    var fit = window.LayoutEngine.measureDateText(value || "");
+    input.classList.toggle("over-limit", !fit.fits);
+    input.title = fit.fits
+      ? "會以 ShopeeNotoSans Bold 畫在 icon 的位置（" + fit.fontSize + "px）"
+      : "太長了：縮到最小的 " + fit.fontSize + "px 仍然超出 107px 的框，畫面上會溢出到隔壁";
+  }
+
   function makeIconId() {
     return "custom-" + Date.now() + "-" + Math.floor(Math.random() * 10000);
   }
@@ -310,7 +328,7 @@
         "button",
         {
           class: "block" + (on ? " primary" : ""),
-          title: "在降取樣後做一次 unsharp mask，效果類似 PS 的「環迴增值法（更銳利）」",
+          title: "對 icon 與文字各做一次 unsharp mask，效果類似 PS 的「環迴增值法（更銳利）」與銳利文字消除鋸齒",
           onClick: function () { store.dispatch(Actions.setSharpen(!on)); },
         },
         [on ? "✓ 已開啟補銳化" : "補銳化（關閉中）"]
@@ -320,8 +338,10 @@
     node.appendChild(
       note(
         on
-          ? "會同時影響預覽與匯出。若邊緣出現白色光暈就關掉——那表示這張素材本來就夠銳利。"
-          : "icon 框只有 107×58，縮圖時細節本來就會流失。開啟後會補回邊緣對比；不是每張素材都適合，建議開關各看一次再決定。"
+          ? "同時作用在 icon 與文字上，預覽與匯出一致。PS 的文字會把筆畫吸附到像素格線，" +
+            "瀏覽器畫的不會，這個開關就是補這一段。若邊緣出現白色光暈就關掉。"
+          : "關閉後文字與 icon 會比 PS 做的軟一點——瀏覽器畫文字沒有 hinting，" +
+            "而 icon 框只有 107×58。建議維持開啟。"
       )
     );
     return node;
@@ -465,13 +485,59 @@
     head.appendChild(el("span", { class: "slot-no" }, ["#" + (index + 1)]));
     card.appendChild(head);
 
-    // icon 選擇（圖像化選單）+ 這一顆專屬的上傳入口
     var iconRow = el("div", { class: "icon-row" });
-    iconRow.appendChild(
-      window.IconPicker.buildTrigger(state.library, slot.iconId, function (iconId) {
-        store.dispatch(Actions.setSlotIcon(index, iconId || null));
-      })
-    );
+
+    /*
+     * icon 區有兩種模式，互斥：
+     *  - 文字模式（9.9 / 10.10 這類檔期數字）：直接給輸入框，打字即時反映到畫布
+     *  - 圖片模式：圖像化素材選單 + 上傳 + 編輯
+     * 切換靠「T 文字」與「× 改回選圖」兩顆按鈕。
+     *
+     * 判斷用 != null 而不是看字串是否為空：空字串仍然算文字模式，
+     * 否則使用者把 9.9 刪掉準備改打 10.10 時，輸入框會在游標底下消失。
+     */
+    if (slot.iconText != null) {
+      var dateInput = el("input", {
+        type: "text",
+        class: "date-input",
+        placeholder: "例如 9.9",
+        title: "會以 ShopeeNotoSans Bold 畫在 icon 的位置",
+      });
+      dateInput.setAttribute("data-icon-text-index", String(index));
+      dateInput.value = slot.iconText;
+
+      applyDateFit(dateInput, slot.iconText);
+
+      // 和下方文字框同一套 IME 保護：組字中不要讓全域 Ctrl+Z 攔截
+      dateInput.addEventListener("compositionstart", function () { ui.composing = true; });
+      dateInput.addEventListener("compositionend", function (e) {
+        ui.composing = false;
+        store.dispatch(Actions.setSlotIconText(index, e.target.value));
+      });
+      dateInput.addEventListener("input", function (e) {
+        if (ui.composing) return;
+        store.dispatch(Actions.setSlotIconText(index, e.target.value));
+      });
+      iconRow.appendChild(dateInput);
+
+      iconRow.appendChild(
+        el(
+          "button",
+          {
+            class: "mini upload-btn",
+            title: "清掉文字，改回用圖片",
+            onClick: function () { store.dispatch(Actions.setSlotIconText(index, null)); },
+          },
+          ["× 改回選圖"]
+        )
+      );
+      card.appendChild(iconRow);
+    } else {
+      iconRow.appendChild(
+        window.IconPicker.buildTrigger(state.library, slot.iconId, function (iconId) {
+          store.dispatch(Actions.setSlotIcon(index, iconId || null));
+        })
+      );
 
     var hiddenFile = el("input", {
       type: "file",
@@ -508,32 +574,51 @@
     });
     iconRow.appendChild(hiddenFile);
 
-    iconRow.appendChild(
-      el(
-        "button",
-        {
-          class: "mini upload-btn",
-          title: "上傳圖片並套用到第 " + (index + 1) + " 顆",
-          onClick: function () { hiddenFile.click(); },
-        },
-        ["⬆ 上傳"]
-      )
-    );
-
-    if (slot.iconId) {
       iconRow.appendChild(
         el(
           "button",
           {
             class: "mini upload-btn",
-            title: "裁切 / 外擴透明邊 / 去白底",
-            onClick: function () { openEditorFor(store, Actions, ui, rerender, index); },
+            title: "上傳圖片並套用到第 " + (index + 1) + " 顆",
+            onClick: function () { hiddenFile.click(); },
           },
-          ["✏ 編輯"]
+          ["⬆ 上傳"]
         )
       );
+
+      // 改用文字（9.9 / 10.10 這類檔期數字）取代圖
+      iconRow.appendChild(
+        el(
+          "button",
+          {
+            class: "mini upload-btn",
+            title: "改用文字取代圖，例如 9.9、10.10（ShopeeNotoSans Bold）",
+            onClick: function () {
+              store.dispatch(Actions.setSlotIconText(index, "9.9"));
+              // dispatch 會同步重繪出輸入框，直接聚焦並全選，按完就能改字
+              var box = document.querySelector('input[data-icon-text-index="' + index + '"]');
+              if (box) { box.focus(); box.select(); }
+            },
+          },
+          ["T 文字"]
+        )
+      );
+
+      if (slot.iconId) {
+        iconRow.appendChild(
+          el(
+            "button",
+            {
+              class: "mini upload-btn",
+              title: "裁切 / 外擴透明邊 / 去白底",
+              onClick: function () { openEditorFor(store, Actions, ui, rerender, index); },
+            },
+            ["✏ 編輯"]
+          )
+        );
+      }
+      card.appendChild(iconRow);
     }
-    card.appendChild(iconRow);
 
     // 這一顆正在等待確認的上傳
     if (ui.pendingUpload && ui.pendingUpload.slotIndex === index) {
@@ -577,29 +662,7 @@
     textRow.appendChild(counter);
     card.appendChild(textRow);
 
-    // 位置復位（顏色一律由配色規則決定，不再提供手動改色）
-    var offset = slot.offset || { x: 0, y: 0 };
-    if (offset.x || offset.y) {
-      var offsetRow = el("div", { class: "offset-row" });
-      offsetRow.appendChild(
-        el("span", { class: "field-label" }, [
-          "已拖曳 " + Math.round(offset.x) + ", " + Math.round(offset.y),
-        ])
-      );
-      offsetRow.appendChild(
-        el(
-          "button",
-          {
-            class: "mini",
-            title: "把拖曳過的位置還原成模板預設",
-            onClick: function () { store.dispatch(Actions.setSlotOffset(index, { x: 0, y: 0 })); },
-          },
-          ["復位"]
-        )
-      );
-      card.appendChild(offsetRow);
-    }
-
+    // 位置與顏色一律由模板與配色規則決定，不提供手動微調（拖曳與改色都已移除）
     return card;
   }
 
@@ -805,6 +868,19 @@
       syncOverLimitWarning(state);
     }
 
+    /*
+     * 檔期文字那一列：同樣只回寫值與紅框，不重建節點（IME 保護）。
+     * 值也要回寫，因為 undo/redo 與載入存檔都會改到 iconText 而不經過輸入框。
+     */
+    function syncDateRow(state, index) {
+      var slot = window.Selectors.activeBanner(state).slots[index];
+      if (!slot) return;
+      var box = scrollArea.querySelector('input[data-icon-text-index="' + index + '"]');
+      if (!box) return;
+      if (box.value !== slot.iconText) box.value = slot.iconText == null ? "" : slot.iconText;
+      applyDateFit(box, slot.iconText);
+    }
+
     // 匯出區的超字提醒。捲到底部要按匯出時，上面的紅框已經看不到了
     function syncOverLimitWarning(state) {
       var warn = footer.querySelector("[data-over-warning]");
@@ -821,6 +897,21 @@
         syncTextRow(state, action.index);
         return;
       }
+
+      /*
+       * 檔期文字（9.9 / 10.10）打字時同樣不能重建 DOM，否則中文輸入法組字會被打斷、
+       * 游標也會跑掉。畫布是另一個 subscriber，會自己更新，這裡什麼都不用做。
+       * 但「文字模式 ↔ 圖片模式」的切換（輸入框 ↔ 素材選單）那一列必須重建。
+       * 模式看 text 是不是 null，不是看空不空——空字串仍然是文字模式。
+       */
+      if (action && action.type === Actions.types.SET_SLOT_ICON_TEXT) {
+        var box = scrollArea.querySelector('input[data-icon-text-index="' + action.index + '"]');
+        if (!!box === (action.text != null)) {
+          syncDateRow(state, action.index);
+          return;
+        }
+      }
+
       renderAll();
     });
 

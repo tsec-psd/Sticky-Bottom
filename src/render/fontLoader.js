@@ -10,8 +10,14 @@
  *     用 FontFace 可以自己指定一個乾淨的家族名（ShopeeNotoSansContent），URL 裡的括號則用 %28/%29 編碼。
  *  2. 可以明確 await 載入結果、明確捕捉失敗，符合鐵律要求的「確認 100% 成功」。
  *
- * 只載 Medium：吸底圖每顆只有一行文字，依規範屬於「主標」= Medium。
- * 之後若要加副標（Bold），在 FACES 陣列補一筆即可，其餘邏輯不用動。
+ * 載入兩個字重：
+ *  - Medium (500)：每顆下方那行說明文字，依規範屬於「主標」。
+ *  - Bold (700)：用文字代替 icon 時的檔期數字（9.9 / 10.10），依規範屬於「副標」。
+ *
+ * 代價要講清楚：兩個字重各約 11MB（gzip 後的實際傳輸量），首次開啟要下載約 22MB。
+ * CDN 上沒有 woff2 版本（試過 .woff2 / .woff / .otf 都是 404），不然體積可以少八成。
+ * 兩個都放進同一個 Promise.all，所以任一個載入失敗都會停在錯誤畫面——這是刻意的，
+ * 「字重不對的圖」和「字體錯的圖」一樣是不能交出去的成品。
  */
 (function () {
   var FONT_FAMILY = "ShopeeNotoSansContent";
@@ -19,7 +25,7 @@
 
   var FACES = [
     { file: "ShopeeNotoSans%28content%29-Medium.ttf", weight: "500" },
-    // { file: "ShopeeNotoSans%28content%29-Bold.ttf", weight: "700" }, // 之後有副標再開啟
+    { file: "ShopeeNotoSans%28content%29-Bold.ttf", weight: "700" },
   ];
 
   var state = { status: "loading", error: null };

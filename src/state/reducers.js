@@ -24,7 +24,15 @@
       type: "icon",
       text: "",
       iconId: null,
-      offset: { x: 0, y: 0 },
+      /*
+       * icon 區的模式旗標，同時也是內容：
+       *   null → 圖片模式（用 iconId）
+       *   字串 → 文字模式（9.9 / 10.10 這類檔期數字），**包含空字串**
+       *
+       * 空字串必須算文字模式。若用「字串是否為空」判斷模式，使用者把 9.9 全部刪掉
+       * 準備改打 10.10 的那一瞬間，輸入框會在游標底下消失。
+       */
+      iconText: null,
     };
   }
 
@@ -84,7 +92,19 @@
     library: [],
     // 降取樣後補銳化。預設關閉：銳化過頭會在 58px 的 icon 邊緣留下白色光暈，
     // 該不該開要看實際素材，交給使用者自己判斷比較誠實。
-    sharpen: false,
+    /*
+     * 補銳化預設開啟。
+     *
+     * canvas 的 fillText 沒有 hinting，Photoshop 的文字消除鋸齒會把筆畫吸附到像素格線，
+     * 所以同樣 22px 的中文，PS 出來的比較利——這是光柵化器的差異，沒有 API 可以要求。
+     * 唯一能補的就是銳化，實測說明文字的中間調像素比例 0.51 → 0.426（-16.5%），
+     * 且沒有出現暗側溢出。
+     *
+     * 先前預設關閉的理由是「會吃掉低對比細節」，那個現象其實是舊的灰階映射把
+     * LOGO 壓進 [132, 185] 這段窄區間造成的。改成覆蓋率映射（跨滿 [132, 255]）之後
+     * 重量一次：低對比條紋的振幅 17.81 → 19.00，銳化反而是放大而不是吃掉。
+     */
+    sharpen: true,
   };
 
   window.rootReducer = function (state, action) {
@@ -108,10 +128,34 @@
         });
       }
 
+      /*
+       * icon 與「文字代替 icon」互斥：一格的 icon 區只能是圖或字，不能兩者都有。
+       * 互斥在 reducer 這裡強制，不交給 UI —— 只要有第二個地方能 dispatch
+       *（工單匯入、載入存檔），靠 UI 自律遲早會出現「圖蓋在字上面」的狀態。
+       */
       case TYPES.SET_SLOT_ICON: {
         var iconType = findIconType(state.library, action.iconId);
         return updateActiveSlot(state, action.index, function (slot) {
-          return Object.assign({}, slot, { iconId: action.iconId, type: iconType });
+          return Object.assign({}, slot, {
+            iconId: action.iconId,
+            type: iconType,
+            // 選了圖就退出文字模式
+            iconText: action.iconId ? null : slot.iconText,
+          });
+        });
+      }
+
+      // text 傳 null = 退出文字模式改用圖；傳字串（含空字串）= 進入/停留在文字模式
+      case TYPES.SET_SLOT_ICON_TEXT: {
+        var iconText = action.text == null ? null : String(action.text);
+        return updateActiveSlot(state, action.index, function (slot) {
+          if (iconText == null) return Object.assign({}, slot, { iconText: null });
+          return Object.assign({}, slot, {
+            iconText: iconText,
+            iconId: null,
+            // 文字永遠走一般 icon 的配色（反白橘/紅、未選轉灰），不會是 LOGO
+            type: "icon",
+          });
         });
       }
 
@@ -120,12 +164,6 @@
           return Object.assign({}, banner, {
             activeSlotIndex: clamp(action.index, 0, banner.slots.length - 1),
           });
-        });
-      }
-
-      case TYPES.SET_SLOT_OFFSET: {
-        return updateActiveSlot(state, action.index, function (slot) {
-          return Object.assign({}, slot, { offset: action.offset });
         });
       }
 
