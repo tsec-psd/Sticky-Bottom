@@ -144,11 +144,21 @@
     function onKey(e) {
       if (e.key === "Escape") { e.stopPropagation(); close(); anchor.focus(); }
     }
+    /*
+     * 捲動要關閉的是「面板外面」的捲動——側邊面板捲了，算好的 fixed 座標就不對了。
+     * 但 .icon-grid 自己也會捲（素材一多就一定超出），而 scroll 這裡是捕獲階段，
+     * 面板內部的捲動同樣收得到。不排除就會變成「一滾滑鼠選單就消失」，
+     * 素材少的時候網格不溢出所以看不出來，加到 20 幾個之後就整個選不了。
+     */
+    function onScroll(e) {
+      if (panel.contains(e.target)) return;
+      close();
+    }
     document.addEventListener("mousedown", onDocDown, true);
     document.addEventListener("keydown", onKey, true);
     window.addEventListener("resize", close);
     // 用捕獲階段才收得到側邊面板內部的捲動（scroll 不會冒泡）
-    document.addEventListener("scroll", close, true);
+    document.addEventListener("scroll", onScroll, true);
 
     open = {
       panel: panel,
@@ -156,7 +166,7 @@
         document.removeEventListener("mousedown", onDocDown, true);
         document.removeEventListener("keydown", onKey, true);
         window.removeEventListener("resize", close);
-        document.removeEventListener("scroll", close, true);
+        document.removeEventListener("scroll", onScroll, true);
       },
     };
   }

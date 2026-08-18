@@ -86,12 +86,23 @@
     });
   }
 
+  /*
+   * 一格的「icon 區內容」＝這三個欄位，要搬就三個一起搬。
+   *
+   *  - iconId / type 是圖片模式用的（type 決定配色規則：icon 套橘紅、logo 保留原色）
+   *  - iconText 是文字模式用的（9.9 / 10.10）
+   *
+   * **slot.text（下方那行文案）絕對不在裡面。** 跨分頁套用 icon 的前提就是
+   * 文案各自不同（那是工單匯入的結果），碰它等於把匯入的東西洗掉。
+   */
+  function iconFieldsOf(slot) {
+    return { iconId: slot.iconId, type: slot.type, iconText: slot.iconText };
+  }
+
   window.INITIAL_STATE = {
     banners: [createBanner(MAX_SLOTS)],
     activeBannerIndex: 0,
     library: [],
-    // 降取樣後補銳化。預設關閉：銳化過頭會在 58px 的 icon 邊緣留下白色光暈，
-    // 該不該開要看實際素材，交給使用者自己判斷比較誠實。
     /*
      * 補銳化預設開啟。
      *
@@ -164,6 +175,51 @@
           return Object.assign({}, banner, {
             activeSlotIndex: clamp(action.index, 0, banner.slots.length - 1),
           });
+        });
+      }
+
+      /*
+       * 把目前這條的 icon 套到其他所有分頁。
+       *
+       * 兩個刻意的取捨：
+       *
+       * 1. **來源是空的也照搬**（等於把對方那一格清空）。語意是「讓其他頁跟這頁一樣」，
+       *    不是「把有值的補過去」。規則單純、結果可預期，而且錯了就是一次 Ctrl+Z。
+       *    若改成跳過空格，使用者反而沒有辦法用這顆按鈕清掉多餘的 icon。
+       * 2. **不動顆數。** 對方比較少格就只套得到的部分，多的格子留著。
+       *    順手改顆數會連帶改版面，那是另一件事，應該由「模板顆數」自己決定。
+       */
+      case TYPES.COPY_ICONS_TO_ALL: {
+        var srcBanner = state.banners[state.activeBannerIndex];
+        if (!srcBanner || state.banners.length < 2) return state;
+        return Object.assign({}, state, {
+          banners: state.banners.map(function (banner, i) {
+            if (i === state.activeBannerIndex) return banner;
+            return Object.assign({}, banner, {
+              slots: banner.slots.map(function (slot, k) {
+                var from = srcBanner.slots[k];
+                return from ? Object.assign({}, slot, iconFieldsOf(from)) : slot;
+              }),
+            });
+          }),
+        });
+      }
+
+      case TYPES.COPY_SLOT_ICON_TO_ALL: {
+        var srcSlot =
+          state.banners[state.activeBannerIndex] &&
+          state.banners[state.activeBannerIndex].slots[action.index];
+        if (!srcSlot || state.banners.length < 2) return state;
+        return Object.assign({}, state, {
+          banners: state.banners.map(function (banner, i) {
+            if (i === state.activeBannerIndex) return banner;
+            if (!banner.slots[action.index]) return banner; // 對方沒有這一格就跳過
+            return Object.assign({}, banner, {
+              slots: updateSlotAt(banner.slots, action.index, function (slot) {
+                return Object.assign({}, slot, iconFieldsOf(srcSlot));
+              }),
+            });
+          }),
         });
       }
 

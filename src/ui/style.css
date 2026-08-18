@@ -972,3 +972,141 @@ button[disabled]:hover {
 }
 
 .import-detail li { margin-bottom: 2px; }
+
+/*
+ * ── 開場對話框（上傳工單）─────────────────────────────
+ *
+ * 版型沿用蝦導播 bn.html 的 workorder-popup：標題 → 說明 → 一塊大的虛線拖放區
+ * → 下方兩顆次要按鈕。差別只有配色改用本專案的橘色主色，
+ * 借來的藍在這支工具裡會是唯一一處藍，看起來像別的程式。
+ */
+#startup-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, .72);
+  /* 背後的畫布是高對比的白底彩圖，不模糊的話會一直搶走視線 */
+  backdrop-filter: blur(6px);
+}
+
+#startup-overlay.open { display: flex; }
+
+.startup-card {
+  width: min(440px, 92vw);
+  background: var(--bg1);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 26px 24px 20px;
+  box-shadow: 0 30px 90px rgba(0, 0, 0, .55);
+  text-align: center;
+  /* 淡入 + 微微上浮，讓它看起來是「跳出來」而不是「本來就在」 */
+  transform: translateY(8px);
+  opacity: 0;
+  transition: transform .2s ease, opacity .2s ease;
+}
+
+#startup-overlay.open .startup-card { transform: translateY(0); opacity: 1; }
+
+.startup-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.startup-sub {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text2);
+  margin-bottom: 20px;
+}
+
+/* 整塊是 <label>，點哪裡都會開檔案選擇器 */
+.startup-drop {
+  display: block;
+  position: relative;
+  padding: 24px 16px;
+  cursor: pointer;
+  border: 1.6px dashed var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg2);
+  transition: border-color .15s, background .15s, transform .15s;
+}
+
+.startup-drop:hover,
+.startup-drop.dragover {
+  border-color: var(--accent);
+  background: rgba(238, 77, 45, .12);
+  transform: translateY(-1px);
+}
+
+.startup-drop-icon { font-size: 30px; line-height: 1; margin-bottom: 8px; }
+.startup-drop-title { font-size: 15px; font-weight: 700; color: var(--text); }
+.startup-drop-hint { font-size: 11px; color: var(--text3); margin-top: 4px; }
+
+/*
+ * 真正的 <input type="file"> 鋪滿整塊、完全透明。
+ * 不用 display:none + JS 觸發 click()，因為包在 <label> 裡的原生行為
+ * 連拖放與鍵盤操作都會一起正確運作。
+ */
+.startup-file {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.startup-minor-row { display: flex; gap: 10px; margin-top: 14px; }
+
+.startup-minor {
+  flex: 1;
+  position: relative;
+  padding: 10px 8px;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg2);
+  color: var(--text2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  transition: border-color .14s, color .14s, background .14s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.startup-minor:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: rgba(238, 77, 45, .12);
+}
+
+/*
+ * 錯誤訊息固定佔一行的高度：不預留的話，出錯時整張卡片會往下跳一截，
+ * 剛好在使用者要再按一次的時候把按鈕移走。
+ */
+.startup-error {
+  min-height: 17px;
+  margin-top: 12px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #ff8080;
+}
+
+/*
+ * 「這格套到其他分頁」。獨立一排放在卡片最下面，不擠進已經有四顆按鈕的 icon 列。
+ * 靠右對齊：它是次要動作，不該和左邊的主要操作搶同一條視覺起跑線。
+ */
+.copy-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}

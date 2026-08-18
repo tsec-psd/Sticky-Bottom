@@ -37,7 +37,14 @@
     );
     onScaleChange(mounted.viewport.getScale());
 
-    window.PanelUI.mount(document.getElementById("panel"), window.store, window.Actions);
+    var panel = window.PanelUI.mount(document.getElementById("panel"), window.store, window.Actions);
+
+    /*
+     * 開場的「上傳工單」對話框放在最後，而且是在字體閘門通過之後才會走到這裡——
+     * 所以它不需要自己再預載一次字體，也不可能出現字體閃爍。
+     * 它拿到的是面板交出來的匯入入口，走的是跟面板按鈕完全相同的那條路。
+     */
+    window.StartupDialog.mount(panel);
   }
 
   function showFailure(err) {

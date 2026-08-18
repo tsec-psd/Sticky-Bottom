@@ -168,6 +168,82 @@
 
   /* ---------------- 匯入 ---------------- */
 
+  /*
+   * 兩支匯入處理函式刻意抽出來、不寫在按鈕的事件裡：
+   * 開場的「上傳工單」對話框（startupDialog.js）要走的是**同一條路**。
+   * 若讓對話框自己去呼叫 WorkOrderImporter，就會有兩份「解析完之後要做什麼」的邏輯，
+   * 而其中一份不會更新 ui.importMessage / importDetail——使用者從對話框匯入
+   * 就看不到那份逐項核對清單，那正是匯入最需要的東西。
+   *
+   * onDone 是給對話框用的：成功才關閉，失敗要留在原地把錯誤顯示出來。
+   */
+  function importWorkOrderFile(store, Actions, ui, rerender, file, onDone) {
+    if (!file) return;
+    ui.importMessage = "正在讀取工單…";
+    ui.importDetail = [];
+    rerender();
+
+    window.WorkOrderImporter.parseFile(
+      file,
+      function (blocks) {
+        var built = window.WorkOrderImporter.toBanners(blocks, store.getState().library);
+
+        // 整份匯入算一步 undo，按錯可以 Ctrl+Z 整個退回
+        store.beginBatch();
+        store.dispatch(Actions.setBanners(built.banners, 0));
+        store.endBatch();
+
+        ui.importMessage =
+          "已從工單匯入 " + built.banners.length + " 條吸底圖（" +
+          built.banners.map(function (b) { return b.slots.length + " 格"; }).join("、") +
+          "）。按錯可用 Ctrl+Z 整個退回。";
+        ui.importDetail = window.WorkOrderImporter.summarise(blocks).concat(built.notes);
+        rerender();
+        if (onDone) onDone(null);
+      },
+      function (err) {
+        ui.importMessage = "工單匯入失敗：" + err.message;
+        ui.importDetail = [];
+        rerender();
+        if (onDone) onDone(err);
+      }
+    );
+  }
+
+  function loadProjectFile(store, Actions, ui, rerender, file, onDone) {
+    if (!file) return;
+    window.ProjectFile.readFile(
+      file,
+      function (data) {
+        // 載入存檔會連發數個 action，合併成單一步 undo
+        ui.importDetail = [];
+        var warnings;
+        try {
+          store.beginBatch();
+          warnings = window.ProjectFile.applyToStore(store, Actions, data);
+        } catch (e) {
+          store.endBatch();
+          ui.importMessage = "載入進度失敗：" + e.message;
+          rerender();
+          if (onDone) onDone(e);
+          return;
+        }
+        store.endBatch();
+
+        ui.importMessage = warnings.length
+          ? "已載入進度，但有以下狀況：" + warnings.join("；")
+          : "已載入進度存檔（存檔時間 " + (data.savedAt || "未知") + "）。";
+        rerender();
+        if (onDone) onDone(null);
+      },
+      function (err) {
+        ui.importMessage = "載入進度失敗：" + err.message;
+        rerender();
+        if (onDone) onDone(err);
+      }
+    );
+  }
+
   function buildImportSection(store, Actions, ui, rerender) {
     var node = section("匯入");
 
@@ -178,35 +254,7 @@
       style: "display:none;",
     });
     orderInput.addEventListener("change", function (e) {
-      var file = e.target.files && e.target.files[0];
-      if (!file) return;
-      ui.importMessage = "正在讀取工單…";
-      ui.importDetail = [];
-      rerender();
-
-      window.WorkOrderImporter.parseFile(
-        file,
-        function (blocks) {
-          var built = window.WorkOrderImporter.toBanners(blocks, store.getState().library);
-
-          // 整份匯入算一步 undo，按錯可以 Ctrl+Z 整個退回
-          store.beginBatch();
-          store.dispatch(Actions.setBanners(built.banners, 0));
-          store.endBatch();
-
-          ui.importMessage =
-            "已從工單匯入 " + built.banners.length + " 條吸底圖（" +
-            built.banners.map(function (b) { return b.slots.length + " 格"; }).join("、") +
-            "）。按錯可用 Ctrl+Z 整個退回。";
-          ui.importDetail = window.WorkOrderImporter.summarise(blocks).concat(built.notes);
-          rerender();
-        },
-        function (err) {
-          ui.importMessage = "工單匯入失敗：" + err.message;
-          ui.importDetail = [];
-          rerender();
-        }
-      );
+      importWorkOrderFile(store, Actions, ui, rerender, e.target.files && e.target.files[0]);
       orderInput.value = "";
     });
     node.appendChild(orderInput);
@@ -219,35 +267,7 @@
     // ── 載入進度存檔 ──
     var projectInput = el("input", { type: "file", accept: ".json", style: "display:none;" });
     projectInput.addEventListener("change", function (e) {
-      var file = e.target.files && e.target.files[0];
-      if (!file) return;
-      window.ProjectFile.readFile(
-        file,
-        function (data) {
-          // 載入存檔會連發數個 action，合併成單一步 undo
-          ui.importDetail = [];
-          var warnings;
-          try {
-            store.beginBatch();
-            warnings = window.ProjectFile.applyToStore(store, Actions, data);
-          } catch (e) {
-            store.endBatch();
-            ui.importMessage = "載入進度失敗：" + e.message;
-            rerender();
-            return;
-          }
-          store.endBatch();
-
-          ui.importMessage = warnings.length
-            ? "已載入進度，但有以下狀況：" + warnings.join("；")
-            : "已載入進度存檔（存檔時間 " + (data.savedAt || "未知") + "）。";
-          rerender();
-        },
-        function (err) {
-          ui.importMessage = "載入進度失敗：" + err.message;
-          rerender();
-        }
-      );
+      loadProjectFile(store, Actions, ui, rerender, e.target.files && e.target.files[0]);
       projectInput.value = "";
     });
     node.appendChild(projectInput);
@@ -620,6 +640,35 @@
       card.appendChild(iconRow);
     }
 
+    /*
+     * 只套這一格到其他分頁。上面那顆「整組套用」之後，通常還要單獨改掉不一樣的那顆，
+     * 改完再用這顆推出去比重按一次整組套用安全——整組會把已經手動改過的其他格也蓋掉。
+     * 一樣只有兩條以上才出現。
+     */
+    if (state.banners.length > 1) {
+      var copyRow = el("div", { class: "copy-row" });
+      copyRow.appendChild(
+        el(
+          "button",
+          {
+            class: "mini",
+            title:
+              "把第 " + (index + 1) + " 格的 icon 複製到其他 " + (state.banners.length - 1) +
+              " 條分頁的第 " + (index + 1) + " 格。文案不會被動到。",
+            onClick: function () {
+              store.dispatch(Actions.copySlotIconToAll(index));
+              ui.applyMessage =
+                "已把第 " + (index + 1) + " 格的 icon 套用到其他 " +
+                (state.banners.length - 1) + " 條分頁的同一格。";
+              rerender();
+            },
+          },
+          ["⧉ 這格套到其他分頁"]
+        )
+      );
+      card.appendChild(copyRow);
+    }
+
     // 這一顆正在等待確認的上傳
     if (ui.pendingUpload && ui.pendingUpload.slotIndex === index) {
       card.appendChild(buildInlineUploadForm(state, store, Actions, ui, rerender, index));
@@ -664,6 +713,58 @@
 
     // 位置與顏色一律由模板與配色規則決定，不提供手動微調（拖曳與改色都已移除）
     return card;
+  }
+
+  /*
+   * 「整組 icon 套到其他分頁」。
+   *
+   * 多條吸底圖之間常常只差一顆 icon，其餘完全相同——但每一條的文案是工單匯入的、
+   * 各自不同。所以真正需要的是「只同步 icon、不動文案」：
+   * 在這一條把圖選好（廠商 LOGO 只要上傳一次），一鍵推到其他頁，再手動改掉不同的那顆。
+   *
+   * 只有兩條以上才出現。單條時這顆按鈕沒有任何作用，留著只會讓人以為自己漏了什麼。
+   */
+  function buildApplyIconsSection(state, banner, store, Actions, ui, rerender) {
+    if (state.banners.length < 2) return null;
+
+    var others = state.banners.length - 1;
+    // 對方比較少格就只套得到的部分——先算出來寫進按鈕的說明，不要等按下去才發現少套
+    var covered = 0;
+    var shortfall = 0;
+    state.banners.forEach(function (b, i) {
+      if (i === state.activeBannerIndex) return;
+      var n = Math.min(b.slots.length, banner.slots.length);
+      covered += n;
+      shortfall += Math.max(0, banner.slots.length - b.slots.length);
+    });
+
+    var node = section("套用到其他分頁");
+    node.appendChild(
+      el(
+        "button",
+        {
+          class: "block",
+          title: "把這一條每一格的 icon（或檔期文字）複製到其他 " + others + " 條的同一格。文案不會被動到。",
+          onClick: function () {
+            store.dispatch(Actions.copyIconsToAll());
+            ui.applyMessage =
+              "已把這條的 icon 套用到其他 " + others + " 條分頁（共 " + covered + " 格）。" +
+              (shortfall ? "其中 " + shortfall + " 格因為對方顆數較少而沒有套到。" : "") +
+              "文案沒有被動到，按錯可用 Ctrl+Z 退回。";
+            rerender();
+          },
+        },
+        ["⧉ 把這條的 icon 全部套到其他 " + others + " 條"]
+      )
+    );
+    node.appendChild(
+      note(
+        "只搬 icon 與檔期文字，下方的文案完全不動（那是工單匯入的內容）。" +
+          "來源是空的那一格會把對方也清空——語意是「讓其他頁跟這頁一樣」。"
+      )
+    );
+    if (ui.applyMessage) node.appendChild(note(ui.applyMessage));
+    return node;
   }
 
   function buildSlotsSection(state, banner, store, Actions, ui, rerender) {
@@ -758,6 +859,7 @@
       importDetail: [],
       uploadMessage: "",
       exportStatus: "",
+      applyMessage: "",
       pendingUpload: null,
       composing: false,
     };
@@ -800,6 +902,13 @@
       scrollArea.appendChild(buildSlotCountSection(banner, store, Actions));
       scrollArea.appendChild(buildSharpenSection(state, store, Actions));
       scrollArea.appendChild(buildSlotsSection(state, banner, store, Actions, ui, renderAll));
+      /*
+       * 「整組套用」排在最後一格下面，不排在所有格子上面。
+       * 它的前提是「這一條已經全部選好了」，放在上面等於在還沒選圖時就先問要不要套用，
+       * 而且使用者選完最後一格時視線已經在面板底部，往上找按鈕是多的一步。
+       */
+      var applySection = buildApplyIconsSection(state, banner, store, Actions, ui, renderAll);
+      if (applySection) scrollArea.appendChild(applySection);
 
       footer.innerHTML = "";
       footer.appendChild(buildExportSection(state, banner, store, ui, renderAll));
@@ -942,6 +1051,20 @@
     });
 
     renderAll();
+
+    /*
+     * 開場對話框要能匯入工單／載入存檔，但那兩件事的後續（更新訊息、展開核對清單、
+     * 併成一步 undo）全都綁在這裡的 ui 與 renderAll 上。與其把它們複製一份出去，
+     * 不如把入口交出去——對話框只負責選檔與顯示錯誤，做事的仍然是面板自己。
+     */
+    return {
+      importWorkOrder: function (file, onDone) {
+        importWorkOrderFile(store, Actions, ui, renderAll, file, onDone);
+      },
+      loadProject: function (file, onDone) {
+        loadProjectFile(store, Actions, ui, renderAll, file, onDone);
+      },
+    };
   }
 
   window.PanelUI = { mount: mount };
